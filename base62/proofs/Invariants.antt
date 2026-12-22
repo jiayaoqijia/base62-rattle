@@ -1,0 +1,56 @@
+-- Copyright 2026 The base62-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, ltb, None, Ok, Option, Result, Some, [], cond, false, length, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, min
+from Rattle.base62.crate.given use decode_with-given, digit_count-given, encode_with-given, write-given
+from Rattle.base62.specs use first_bad, most, number, symbol, zeros
+from native.List use get_or
+
+abbrev pub digit_count {𝓁} : digit_count-given {𝓁, _}
+digit_count = record {
+  loop-n = λ now. (1 ≤ now.count) × (now.count ≤ 21) × (now.power ≡ 62 ^ now.count)
+    × ((now.count ≡ 1) ⊎ (62 ^ (now.count - 1) ≤ now.n));
+  loop-n-measure = λ now. 22 - now.count;
+}
+
+abbrev pub write {𝓁} : write-given {𝓁, _}
+write = record {
+  loop-i = λ now. (now.i ≤ now.digits) × (now.digits ≤ length now.buf.old)
+    × (length now.buf.old ≡ length now.args.buf.old) × (now.rest ≡ now.n / 62 ^ (now.digits - now.i))
+    × ((j : ℕ) → now.i ≤ j → j < now.digits
+         → get_or now.buf.old j 0 ≡ symbol now.alt (now.n / 62 ^ (now.digits - 1 - j) % 62))
+    × ((j : ℕ) → (j < now.i) ⊎ (now.digits ≤ j) → get_or now.buf.old j 0 ≡ get_or now.args.buf.old j 0);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub encode_with {𝓁} : encode_with-given {𝓁, _}
+encode_with = record {
+  loop-j = λ now. (now.j ≤ now.digits) × (now.digits ≤ length now.bytes) × (now.out ≡ take now.j now.bytes);
+  loop-j-measure = λ now. now.digits - now.j;
+}
+
+abbrev pub decode_with {𝓁} : decode_with-given {𝓁, _}
+decode_with = record {
+  loop-z = λ now. (now.z ≤ now.n) × (now.n ≡ length now.input.now)
+    × ((j : ℕ) → j < now.z → get_or now.input.now j 0 ≡ 48);
+  loop-z-measure = λ now. now.n - now.z;
+  loop-i = λ now. (now.z ≡ zeros now.input.now) × (now.n ≡ length now.input.now) × (now.z < now.n)
+    × (now.len ≡ now.n - now.z) × (now.len ≤ 22) × (now.first ≡ min now.len 10) × (now.i ≤ now.first)
+    × (now.head ≡ number now.alt now.input.now now.z now.i) × (now.head < 62 ^ now.i)
+    × (first_bad now.alt now.input.now now.z now.i ≡ None);
+  loop-i-measure = λ now. now.first - now.i;
+  loop-i-2 = λ now. (now.z ≡ zeros now.input.now) × (now.n ≡ length now.input.now) × (now.z < now.n)
+    × (now.len ≡ now.n - now.z) × (now.len ≤ 22) × (min now.len 10 ≤ now.i) × (now.i ≤ now.len)
+    × (now.acc ≡ number now.alt now.input.now now.z now.i) × (now.acc < 62 ^ now.i)
+    × (first_bad now.alt now.input.now now.z (min now.len 10) ≡ None)
+    × (first_bad now.alt now.input.now (now.z + 10) (now.i - 10) ≡ None)
+    × ((now.len ≡ 22) → number now.alt now.input.now now.z 10 ≤ most / 62 ^ 12);
+  loop-i-2-measure = λ now. now.len - now.i;
+}

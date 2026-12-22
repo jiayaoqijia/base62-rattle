@@ -1,0 +1,49 @@
+// Copyright 2026 The base62-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writes and reads base 62, and proves something about a function that does.
+
+#![targets("x86_64-linux")]
+
+/// Whether the short name of the record `id`, as a link shortener writes it, reads back as `id`. The contract says
+/// that it always does; the proof cites the round trip of `base62`.
+pub fn same_id(id: u64) -> bool
+    ensures { result ≡ true }
+{
+    let name = base62::encode(id as u128);
+    match base62::decode(name.as_bytes()) {
+        Ok(back) => back == id as u128,
+        Err(_) => false,
+    }
+}
+
+#[unconfined]
+fn main() {
+    let name = base62::encode(1337);
+    println!("{}", name);
+    assert!(name == "LZ");
+    println!("{}", base62::encode_alternative(1337));
+    match base62::decode(b"rustlang") {
+        Ok(n) => assert!(n == 189876682536016),
+        Err(_) => assert!(false),
+    }
+    let mut buf = [0u8; 22];
+    match base62::encode_bytes(0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff, &mut buf) {
+        Ok(k) => println!("{} digits", k),
+        Err(_) => assert!(false),
+    }
+    for bad in [&b""[..], &b"0000ab#c"[..], &b"7n42DGM5Tflk9n8mt7Fhc8"[..], &b"zzzzzzzzzzzzzzzzzzzzzzzz"[..]] {
+        match base62::decode(bad) {
+            Ok(_) => assert!(false),
+            Err(error) => println!("{}", error),
+        }
+    }
+    let mut all = true;
+    let mut id: u64 = 1;
+    while id < 1_000_000_000_000 {
+        all = all && same_id(id);
+        id = id * 7 + 3;
+    }
+    assert!(all);
+    println!("every id read back");
+}

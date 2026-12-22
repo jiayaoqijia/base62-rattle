@@ -1,0 +1,374 @@
+-- Copyright 2026 The base62-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from native.List use elements, lengths
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, length, ltb, min, take, true, ℕ,
+    inl, inr, ◌⊎◌, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.base62.specs use count, encode, first_bad, gen, horner, most, number, symbol, value, width, zeros
+from Rattle.base62.specs.RoundTrip use
+    count-is, div-next, drop-same, first-hit, first-none-all, first-none-back, first-none-next, first-stays, get_or-gen,
+    length-gen, number-below, pow-down, pow-mono, take-gen, zeros-at
+from native.List use get_or, get_or-set-ne, get_or-set_same, length-set, set
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.base62.crate.needs use digit_count-overflow_mul-power-goal, digit_count-returns-clause-count-goal
+from Rattle.base62.crate.needs use encode_with-loop-j-preserved-goal, encode_with-from_utf8_unchecked-requires-goal
+from Rattle.base62.crate.proofs.Steps use encode-utf8
+from Rattle.base62.specs.RoundTrip use check-none, check-some, decode-at, digits-first, digits-later
+from Rattle.base62.crate.needs use
+    decode_with-returns-then-z-n-goal, decode_with-returns-then-len-gt22-goal, decode_with-returns-then-d-ge62-goal,
+    decode_with-returns-then-d-ge62-2-goal, decode_with-returns-then-acc-room-goal
+from Rattle.base62.crate.needs use
+    decode_with-loop-i-init-goal, decode_with-loop-i-preserved-goal, decode_with-loop-i-2-init-goal,
+    decode_with-loop-i-2-preserved-goal
+from native.Nat use pow-suc
+from native.List use get_elem?, get_elem?-eq-get_or
+from RattleGenerated.Prelude use ◌≢◌
+from Rattle.base62.types use DecodeError
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.base62.crate.needs use write-loop-i-preserved-goal, write-returns-clause-text-goal, write-returns-clause-rest-goal
+
+
+pub ruleset default_tactic = (auto, with_elements, with_powers, elements, lengths)
+
+
+-- ---- digit_count
+
+
+pub digit_count-overflow_mul-power {𝓁} : digit_count-overflow_mul-power-goal {𝓁}
+digit_count-overflow_mul-power known =
+    let inv = known.loop-n.invariant in
+    let le = pow-mono known.loop-n.count 20 (omega (known.count.is, known.if-count-eq22.is, inv.1)) in
+    omega (inv.2, le)
+
+pub digit_count-returns-clause-count {𝓁} : digit_count-returns-clause-count-goal {𝓁}
+digit_count-returns-clause-count known =
+    let inv = known.loop-n.invariant in
+    let n = known.args.n in
+    elim known.after-loop-n.branch [
+      | inl way ↦
+          let c21 : known.loop-n.count ≡ 21 = omega (way.count.is, way.if-count-eq22.is) in
+          let p21 : 62 ^ 21 ≤ n = rw (inv.2, c21) at way.loop-n-test.is in
+          let top : n < 62 ^ 22 = omega (known.ranges.n) in
+          let c = count-is n 22 omega omega top (inr p21) in
+          omega (way.count-is, way.count.is, c21, c)
+      | inr way ↦
+          let lt : n < 62 ^ known.loop-n.count = rw inv.2 at way.loop-n-test.is in
+          let c = count-is n known.loop-n.count inv.0 (omega (inv.1)) lt inv.3 in
+          omega (way.count-is, c)
+    ]
+
+-- ---- write
+
+pub write-loop-i-preserved {𝓁} : write-loop-i-preserved-goal {𝓁}
+write-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let B = known.loop-i.buf in
+    let D = known.args.digits in
+    let n = known.args.n in
+    let v = known.symbol-buf.result in
+    let ls = length-set B (i - 1) v in
+    let at : i - 1 < length B = omega (known.loop-i-test.is, inv.0, inv.1) in
+    let ex : D - (i - 1) ≡ suc (D - i) = omega (known.loop-i-test.is, inv.0) in
+    let sp = known.split-parts.ensures.value in
+    let r : known.split-parts.result.0 ≡ n / 62 ^ (D - (i - 1)) =
+      sp.0 ∙ ap (λ x. x / 62) inv.3 ∙ div-next n (D - i) ∙ ap (λ m. n / 62 ^ m) (sym ex) in
+    ( omega (known.i.is, inv.0)
+    , omega (ls, inv.1)
+    , ls ∙ inv.2
+    , r ∙ ap (λ m. n / 62 ^ (D - m)) (sym known.i.is)
+    , λ j a b.
+        let cases : (j ≡ i - 1) ⊎ (i ≤ j) = omega (a, known.i.is) in
+        elim cases [
+          | inl q ↦
+              let e1 : D - 1 - j ≡ D - i = omega (q, known.loop-i-test.is) in
+              rw q (get_or-set_same B (i - 1) v 0 at) ∙ known.symbol-buf.ensures.value
+                ∙ ap (symbol known.args.alt) sp.1 ∙ ap (λ x. symbol known.args.alt (x % 62)) (inv.3 ∙ ap (λ m. n / 62 ^ m) (sym e1))
+          | inr q ↦
+              get_or-set-ne B (i - 1) j v 0 (λ e. absurd (omega (e, q))) ∙ inv.4 j q b
+        ]
+    , λ j c.
+        let ne : i - 1 ≡ j → ⊥ = λ e. elim c [ | inl q ↦ absurd (omega (e, q, known.i.is)) | inr q ↦ absurd (omega (e, q, known.loop-i-test.is, inv.0)) ] in
+        let c2 : (j < i) ⊎ (D ≤ j) = elim c [ | inl q ↦ inl (omega (q, known.i.is)) | inr q ↦ inr q ] in
+        get_or-set-ne B (i - 1) j v 0 ne ∙ inv.5 j c2 )
+
+pub write-returns-clause-text {𝓁} : write-returns-clause-text-goal {𝓁}
+write-returns-clause-text known =
+    let inv = known.loop-i.invariant in
+    let i0 : known.loop-i.i ≡ 0 = omega (known.loop-i-test.is) in
+    let D = known.args.digits in
+    let n = known.args.n in
+    let t = take-gen known.loop-i.buf (λ j. symbol known.args.alt (n / 62 ^ (D - 1 - j) % 62)) D inv.1
+      (λ j lt. inv.4 j (omega (i0)) lt) in
+    let cd : count n ≡ D = sym known.requires.0 in
+    rw (known.end-buf) (t ∙ ap (λ k. gen (λ j. symbol known.args.alt (n / 62 ^ (k - 1 - j) % 62)) k) (sym cd))
+
+pub write-returns-clause-rest {𝓁} : write-returns-clause-rest-goal {𝓁}
+write-returns-clause-rest known =
+    let inv = known.loop-i.invariant in
+    rw (known.end-buf) (drop-same known.loop-i.buf known.args.buf.old known.args.digits inv.2 (λ j le. inv.5 j (inr le)))
+
+-- ---- encode_with
+
+pub encode_with-loop-j-preserved {𝓁} : encode_with-loop-j-preserved-goal {𝓁}
+encode_with-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let step = take_next known.borrow-write.new j known.element-bytes.is in
+    ( omega (known.j.is, known.loop-j-test.is)
+    , inv.1
+    , known.push.ensures.value ∙ ap (λ o. o ++ [ known.element-bytes.value ]) inv.2 ∙ sym step
+        ∙ ap (λ m. take m known.borrow-write.new) (sym known.j.is) )
+
+pub encode_with-from_utf8_unchecked-requires {𝓁} : encode_with-from_utf8_unchecked-requires-goal {𝓁}
+encode_with-from_utf8_unchecked-requires known =
+    let inv = known.loop-j.invariant in
+    let jd : known.loop-j.j ≡ known.digit_count-digits.result = omega (known.loop-j-test.is, inv.0) in
+    rw (inv.2, jd, known.write.ensures.text) (encode-utf8 known.args.alt known.args.num)
+
+-- ---- decode_with
+
+-- The byte at a place that the code read.
+got : (l : List ℕ) (i v : ℕ) → get_elem? l i ≡ Some v → i < length l → get_or l i 0 ≡ v
+got l i v at lt = cc (get_elem?-eq-get_or l 0 lt, at)
+
+pub decode_with-returns-then-z-n {𝓁} : decode_with-returns-then-z-n-goal {𝓁}
+decode_with-returns-then-z-n known =
+    let inv = known.loop-z.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let ln : length t ≡ known.len-n.result = sym inv.1 in
+    let zt : zeros t ≡ z = zeros-at t z (omega (inv.0, ln)) inv.2 (inl (omega (known.if-z-n-2.is, ln))) in
+    let d = decode-at known.args.alt t z 0 (omega (ln, known.if-n-eq0.is)) zt (omega (known.if-z-n-2.is, ln)) in
+    sym d
+
+-- After the zeros, when they aren't all of the text.
+zeros-end : (t : List ℕ) (z n : ℕ) → n ≡ length t → z ≤ n → z ≢ n → ((j : ℕ) → j < z → get_or t j 0 ≡ 48)
+    → (n ≤ z) ⊎ ((v : ℕ) × (get_elem? t z ≡ Some v) × (v ≢ 48)) → zeros t ≡ z
+zeros-end t z n ln le ne h e =
+    zeros-at t z (omega (le, ln)) h
+      (elim e [
+        | inl q ↦ absurd (ne (omega (q, le)))
+        | inr q ↦ inr (λ e48. q.2 (sym (got t z q.0 q.1 (omega (le, ne, ln))) ∙ e48))
+      ])
+
+pub decode_with-returns-then-len-gt22 {𝓁} : decode_with-returns-then-len-gt22-goal {𝓁}
+decode_with-returns-then-len-gt22 known =
+    let inv = known.loop-z.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let ln : length t ≡ known.len-n.result = sym inv.1 in
+    let zt : zeros t ≡ z =
+      zeros-end t z known.len-n.result inv.1 inv.0 known.if-z-n-2.is inv.2
+        (elim known.not-then-z-n.branch [
+          | inl way ↦ inl way.if-z-n.is
+          | inr way ↦ inr (way.element-input.value, way.element-input.is, way.if-input-eq48.is)
+        ]) in
+    let L = known.len.result in
+    let d = decode-at known.args.alt t z L (omega (ln, known.if-n-eq0.is)) zt (omega (known.len.is, ln)) in
+    let c1 : eqb L 0 ≡ false = grind (known.if-len-gt22.is) in
+    let c2 : ltb 22 L ≡ true = grind (known.if-len-gt22.is) in
+    sym (rw (c1, c2) at d)
+
+pub decode_with-returns-then-d-ge62 {𝓁} : decode_with-returns-then-d-ge62-goal {𝓁}
+decode_with-returns-then-d-ge62 known =
+    let inv = known.loop-i.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let i = known.loop-i.i in
+    let L = known.len.result in
+    let alt = known.args.alt in
+    let ln : length t ≡ known.len-n.result = sym inv.1 in
+    let c : get_or t (z + i) 0 ≡ known.element-input.value =
+      got t (z + i) known.element-input.value known.element-input.is (omega (ln, inv.2, inv.3, inv.5, inv.6, known.loop-i-test.is)) in
+    let big : 62 ≤ value alt (get_or t (z + i) 0) =
+      rw c (rw known.value-d.ensures.value at known.if-d-ge62.is) in
+    let hit = first-hit alt t z i inv.9 big in
+    let fl : first_bad alt t z (min L 10) ≡ Some i =
+      first-stays alt t z (suc i) (min L 10) i hit (omega (known.loop-i-test.is, inv.5)) in
+    let d = decode-at alt t z L (omega (ln, inv.2)) (sym inv.0) (omega (inv.3)) in
+    let e = digits-first alt t z L i (omega (inv.2, inv.3)) inv.4 fl in
+    sym (d ∙ e ∙ ap (λ v. Err (DecodeError.InvalidBase62Byte v (z + i))) c)
+
+pub decode_with-returns-then-d-ge62-2 {𝓁} : decode_with-returns-then-d-ge62-2-goal {𝓁}
+decode_with-returns-then-d-ge62-2 known =
+    let inv = known.loop-i-2.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let i = known.loop-i-2.i in
+    let L = known.len.result in
+    let alt = known.args.alt in
+    let ln : length t ≡ known.len-n.result = sym inv.1 in
+    let ten : 10 ≤ i = omega (inv.5, known.loop-i-2-test.is) in
+    let ix : z + 10 + (i - 10) ≡ z + i = omega (ten) in
+    let c : get_or t (z + 10 + (i - 10)) 0 ≡ known.element-input.value =
+      ap (λ p. get_or t p 0) ix ∙ got t (z + i) known.element-input.value known.element-input.is (omega (ln, inv.2, inv.3, known.loop-i-2-test.is)) in
+    let big : 62 ≤ value alt (get_or t (z + 10 + (i - 10)) 0) =
+      rw c (rw known.value-d-2.ensures.value at known.if-d-ge62-2.is) in
+    let hit = first-hit alt t (z + 10) (i - 10) inv.10 big in
+    let fl : first_bad alt t (z + 10) (L - 10) ≡ Some (i - 10) =
+      first-stays alt t (z + 10) (suc (i - 10)) (L - 10) (i - 10) hit (omega (known.loop-i-2-test.is, ten)) in
+    let d = decode-at alt t z L (omega (ln, inv.2)) (sym inv.0) (omega (inv.3)) in
+    let e = digits-later alt t z L (omega (inv.2, inv.3)) inv.4 inv.9 inv.11 in
+    let f = check-some alt t (z + 10) (L - 10) (i - 10) _ fl in
+    sym (d ∙ e ∙ f ∙ ap (λ p. Err (DecodeError.InvalidBase62Byte (get_or t p 0) p)) ix
+      ∙ ap (λ v. Err (DecodeError.InvalidBase62Byte v (z + i)))
+          (got t (z + i) known.element-input.value known.element-input.is (omega (ln, inv.2, inv.3, known.loop-i-2-test.is))))
+
+pub decode_with-returns-then-acc-room {𝓁} : decode_with-returns-then-acc-room-goal {𝓁}
+decode_with-returns-then-acc-room known =
+    let inv = known.loop-i-2.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let i = known.loop-i-2.i in
+    let L = known.len.result in
+    let alt = known.args.alt in
+    let acc = known.loop-i-2.acc in
+    let dv = known.value-d-2.result in
+    let ln : length t ≡ known.len-n.result = sym inv.1 in
+    let ten : 10 ≤ i = omega (inv.5, known.loop-i-2-test.is) in
+    let c : get_or t (z + i) 0 ≡ known.element-input.value =
+      got t (z + i) known.element-input.value known.element-input.is (omega (ln, inv.2, inv.3, known.loop-i-2-test.is)) in
+    let vd : value alt (get_or t (z + i) 0) ≡ dv = rw c (sym known.value-d-2.ensures.value) in
+    let last : suc i ≡ L =
+      let cs : (suc i ≡ L) ⊎ (suc i < L) = omega (known.loop-i-2-test.is) in
+      elim cs [
+        | inl q ↦ q
+        | inr q ↦
+            let p = pow-mono i 20 (omega (q, inv.4)) in
+            absurd (omega (p, inv.8, known.if-acc-room.is, known.room.ensures.value, known.if-d-ge62-2.is))
+      ] in
+    let ix : z + 10 + (i - 10) ≡ z + i = omega (ten) in
+    let small : value alt (get_or t (z + 10 + (i - 10)) 0) < 62 =
+      rw (ix, vd) known.if-d-ge62-2.is in
+    let none : first_bad alt t (z + 10) (L - 10) ≡ None =
+      let n1 = first-none-next alt t (z + 10) (i - 10) inv.10 small in
+      let e1 : suc (i - 10) ≡ L - 10 = omega (last, ten) in
+      subst (λ m. first_bad alt t (z + 10) m ≡ None) e1 n1 in
+    let num : number alt t z L ≡ acc * 62 + dv =
+      let step : number alt t z (suc i) ≡ number alt t z i * 62 + value alt (get_or t (z + i) 0) = refl in
+      ap (number alt t z) (sym last) ∙ step ∙ rw (vd, sym inv.7) refl in
+    let over : ltb most (number alt t z L) ≡ true = rw num (grind (known.if-acc-room.is, known.room.ensures.value, known.if-d-ge62-2.is)) in
+    let d = decode-at alt t z L (omega (ln, inv.2)) (sym inv.0) (omega (inv.3)) in
+    let e = digits-later alt t z L (omega (inv.2, inv.3)) inv.4 inv.9 inv.11 in
+    let f = check-none alt t (z + 10) (L - 10) _ none in
+    sym (d ∙ e ∙ f ∙ rw over refl)
+
+-- One more digit.
+step-number : (alt : Bool) (t : List ℕ) (z i h d : ℕ) → h ≡ number alt t z i → value alt (get_or t (z + i) 0) ≡ d
+    → h * 62 + d ≡ number alt t z (suc i)
+step-number alt t z i h d e1 e2 = ap (λ x. x * 62 + d) e1 ∙ ap (λ y. number alt t z i * 62 + y) (sym e2)
+
+step-below : (h d i : ℕ) → h < 62 ^ i → d < 62 → h * 62 + d < 62 ^ suc i
+step-below h d i a b =
+    let P = 62 ^ i in
+    let s : h * 62 + d < P * 62 = omega (a, b) in
+    rw (pow-suc 62 i) s
+
+pub decode_with-loop-i-init {𝓁} : decode_with-loop-i-init-goal {𝓁}
+decode_with-loop-i-init known =
+    let inv = known.loop-z.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let zt : zeros t ≡ z =
+      zeros-end t z known.len-n.result inv.1 inv.0 known.if-z-n-2.is inv.2
+        (elim known.not-then-z-n.branch [
+          | inl way ↦ inl way.if-z-n.is
+          | inr way ↦ inr (way.element-input.value, way.element-input.is, way.if-input-eq48.is)
+        ]) in
+    ( sym zt
+    , inv.1
+    , omega (inv.0, known.if-z-n-2.is)
+    , known.len.is
+    , known.if-len-gt22.is
+    , elim known.if-len-lt10.branch [
+        | inl way ↦ omega (way.first-is, way.if-len-lt10.is)
+        | inr way ↦ omega (way.first-is, way.if-len-lt10.is)
+      ]
+    , omega
+    , refl
+    , omega
+    , refl )
+
+pub decode_with-loop-i-preserved {𝓁} : decode_with-loop-i-preserved-goal {𝓁}
+decode_with-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let i = known.loop-i.i in
+    let alt = known.args.alt in
+    let ln : length t ≡ known.len-n.result = sym inv.1 in
+    let c : get_or t (z + i) 0 ≡ known.element-input.value =
+      got t (z + i) known.element-input.value known.element-input.is
+        (omega (ln, inv.2, inv.3, inv.5, inv.6, known.loop-i-test.is)) in
+    let vd : value alt (get_or t (z + i) 0) ≡ known.value-d.result = rw c (sym known.value-d.ensures.value) in
+    let si : suc i ≡ known.i.result = omega (known.i.is) in
+    let small : value alt (get_or t (z + i) 0) < 62 = rw vd known.if-d-ge62.is in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4, inv.5
+    , omega (known.i.is, known.loop-i-test.is)
+    , known.head.is ∙ step-number alt t z i known.loop-i.head known.value-d.result inv.7 vd ∙ ap (number alt t z) si
+    , rw (known.head.is, sym si) (step-below known.loop-i.head known.value-d.result i inv.8 known.if-d-ge62.is)
+    , subst (λ m. first_bad alt t z m ≡ None) si (first-none-next alt t z i inv.9 small) )
+
+pub decode_with-loop-i-2-init {𝓁} : decode_with-loop-i-2-init-goal {𝓁}
+decode_with-loop-i-2-init known =
+    let inv = known.loop-i.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let i = known.loop-i.i in
+    let alt = known.args.alt in
+    let L = known.len.result in
+    let im : i ≡ min L 10 = omega (known.loop-i-test.is, inv.5, inv.6) in
+    let i10 : i - 10 ≡ 0 = omega (im) in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4
+    , omega (im)
+    , omega (im)
+    , known.acc.is ∙ inv.7
+    , rw known.acc.is inv.8
+    , subst (λ m. first_bad alt t z m ≡ None) im inv.9
+    , subst (λ m. first_bad alt t (z + 10) m ≡ None) (sym i10) refl
+    , λ l22.
+        elim known.not-then-len-eq22.branch [
+          | inl way ↦ absurd (way.if-len-eq22.is l22)
+          | inr way ↦
+              let i10b : i ≡ 10 = omega (im, l22) in
+              let h = way.if-head-gt105472483207813235.is in
+              let e : number alt t z 10 ≡ known.loop-i.head = ap (number alt t z) (sym i10b) ∙ sym inv.7 in
+              omega (e, h)
+        ] )
+
+pub decode_with-loop-i-2-preserved {𝓁} : decode_with-loop-i-2-preserved-goal {𝓁}
+decode_with-loop-i-2-preserved known =
+    let inv = known.loop-i-2.invariant in
+    let t = known.args.input.now in
+    let z = known.loop-z.z in
+    let i = known.loop-i-2.i in
+    let alt = known.args.alt in
+    let L = known.len.result in
+    let ln : length t ≡ known.len-n.result = sym inv.1 in
+    let ten : 10 ≤ i = omega (inv.5, known.loop-i-2-test.is) in
+    let c : get_or t (z + i) 0 ≡ known.element-input.value =
+      got t (z + i) known.element-input.value known.element-input.is
+        (omega (ln, inv.2, inv.3, known.loop-i-2-test.is)) in
+    let vd : value alt (get_or t (z + i) 0) ≡ known.value-d-2.result = rw c (sym known.value-d-2.ensures.value) in
+    let si : suc i ≡ known.i.result = omega (known.i.is) in
+    let ix : z + 10 + (i - 10) ≡ z + i = omega (ten) in
+    let small : value alt (get_or t (z + 10 + (i - 10)) 0) < 62 = rw (ix, vd) known.if-d-ge62-2.is in
+    let s10 : suc (i - 10) ≡ known.i.result - 10 = omega (known.i.is, ten) in
+    ( inv.0, inv.1, inv.2, inv.3, inv.4
+    , omega (inv.5, known.i.is)
+    , omega (known.i.is, known.loop-i-2-test.is)
+    , known.acc-2.is ∙ step-number alt t z i known.loop-i-2.acc known.value-d-2.result inv.7 vd ∙ ap (number alt t z) si
+    , rw (known.acc-2.is, sym si) (step-below known.loop-i-2.acc known.value-d-2.result i inv.8 known.if-d-ge62-2.is)
+    , inv.9
+    , subst (λ m. first_bad alt t (z + 10) m ≡ None) s10 (first-none-next alt t (z + 10) (i - 10) inv.10 small)
+    , inv.11 )

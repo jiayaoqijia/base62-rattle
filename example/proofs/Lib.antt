@@ -1,0 +1,30 @@
+-- Copyright 2026 The base62-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the default tactic leaves of the example: the round trip, cited from the library.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.base62.specs.RoundTrip use decode-encode
+from Rattle.example.crate.needs use same_id-returns-goal
+from RattleGenerated.Prelude use Ok, false, true, eqb, inl, inr, ◌≡◌, ◌<◌, ◌^◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub same_id-returns {𝓁} : same_id-returns-goal {𝓁}
+same_id-returns known =
+    let id = known.args.id in
+    let rt = decode-encode false id (omega (known.ranges.id)) in
+    let dec : known.decode.result ≡ Ok id = known.decode.ensures.value ∙ rw (known.as_bytes.ensures.same, known.encode-name.ensures.value) rt in
+    elim known.match-decode.branch [
+      | inl way ↦
+          let both = sym way.in-Ok.is ∙ dec in
+          let same : way.in-Ok.field-0 ≡ id = cc (both) in
+          grind (way.value-is, same)
+      | inr way ↦
+          let both = sym way.in-Err.is ∙ dec in
+          let bad : ⊥ = cc (both) in
+          absurd bad
+    ]

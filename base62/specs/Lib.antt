@@ -1,0 +1,107 @@
+-- Copyright 2026 The base62-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Base 62 of numbers below 2 ^ 128, as the Rust crate `base62` has it.
+--
+-- A text is the list of its bytes. The digits are 0 to 9, then A to Z, then a to z; the alternative alphabet has
+-- a to z before A to Z. A number is written with its most significant digit first and no zeros in front, and 0 as
+-- "0". Decoding takes the zeros in front away, and then refuses, in this order: an empty text, more than 22 digits,
+-- a byte that isn't a digit among the first ten, a number of 22 digits whose first ten are already too large, a byte
+-- that isn't a digit among the others, and a number that doesn't fit 128 bits.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, min, not, take, true,
+    ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.base62.types use DecodeError, EncodeError
+from native.List use get_or
+
+pub mod RoundTrip
+
+-- ---- Digits
+
+-- The character of the digit `d`, for `d` below 62.
+abbrev pub symbol : Bool → ℕ → ℕ
+symbol alt d = cond (ltb d 10) (48 + d) (cond (ltb d 36) (cond alt 97 65 + (d - 10)) (cond alt 65 97 + (d - 36)))
+
+-- The digit of a character, or 255 for a byte that isn't one.
+abbrev pub value : Bool → ℕ → ℕ
+value alt c =
+    cond (leb 48 c && leb c 57) (c - 48)
+      (cond (leb 65 c && leb c 90) (c - 65 + cond alt 36 10)
+        (cond (leb 97 c && leb c 122) (c - 97 + cond alt 10 36) 255))
+
+-- The number with the digits `g 0`, …, `g (n - 1)` in base `B`, the first the most significant.
+abbrev pub horner : ℕ → (ℕ → ℕ) → ℕ → ℕ
+horner _ _ zero = 0
+horner B g (suc i) = horner B g i * B + g i
+
+-- The list `f 0`, …, `f (n - 1)`.
+abbrev pub gen : (ℕ → ℕ) → ℕ → List ℕ
+gen _ zero = []
+gen f (suc n) = gen f n ++ [ f n ]
+
+-- ---- Encoding
+
+-- How many digits `n` has, when it has at most `f + 1`: 1 for 0.
+abbrev pub width : ℕ → ℕ → ℕ
+width zero _ = 1
+width (suc f) n = cond (ltb n 62) 1 (suc (width f (n / 62)))
+
+-- The number of digits of a number below 2 ^ 128, which is at most 22.
+abbrev pub count : ℕ → ℕ
+count n = width 21 n
+
+-- The text of `n`.
+abbrev pub encode : Bool → ℕ → List ℕ
+encode alt n = gen (λ i. symbol alt (n / 62 ^ (count n - 1 - i) % 62)) (count n)
+
+-- What `encode_bytes` returns for a buffer of `room` bytes.
+abbrev pub encode_bytes : ℕ → ℕ → Result ℕ EncodeError
+encode_bytes n room = cond (ltb room (count n)) (Err EncodeError.BufferTooSmall) (Ok (count n))
+
+-- ---- Decoding
+
+-- The zeros in front.
+abbrev pub zeros : List ℕ → ℕ
+zeros [] = 0
+zeros (c ∷ cs) = cond (eqb c 48) (suc (zeros cs)) 0
+
+-- The first of the `n` bytes from `s` on that isn't a digit, counted from `s`.
+abbrev pub first_bad : Bool → List ℕ → ℕ → ℕ → Option ℕ
+first_bad _ _ _ zero = None
+first_bad alt t s (suc j) =
+    elim (first_bad alt t s j) [
+      | Some i ↦ Some i
+      | None ↦ cond (ltb (value alt (get_or t (s + j) 0)) 62) None (Some j)
+    ]
+
+-- The number of the `n` digits from `s` on.
+abbrev pub number : Bool → List ℕ → ℕ → ℕ → ℕ
+number alt t s n = horner 62 (λ i. value alt (get_or t (s + i) 0)) n
+
+-- The error for the first byte of the `n` from `s` on that isn't a digit, or else `k`.
+abbrev pub check : Bool → List ℕ → ℕ → ℕ → Result ℕ DecodeError → Result ℕ DecodeError
+check alt t s n k =
+    elim (first_bad alt t s n) [
+      | Some j ↦ Err (DecodeError.InvalidBase62Byte (get_or t (s + j) 0) (s + j))
+      | None ↦ k
+    ]
+
+-- The largest number of 128 bits.
+abbrev pub most : ℕ
+most = 2 ^ 128 - 1
+
+-- What a text decodes to, given the number of zeros in front `z` and the number of digits after them `L`.
+abbrev pub digits : Bool → List ℕ → ℕ → ℕ → Result ℕ DecodeError
+digits alt t z L =
+    cond (eqb L 0) (Ok 0)
+      (cond (ltb 22 L) (Err DecodeError.ArithmeticOverflow)
+        (check alt t z (min L 10)
+          (cond (eqb L 22 && ltb (most / 62 ^ 12) (number alt t z 10)) (Err DecodeError.ArithmeticOverflow)
+            (check alt t (z + 10) (L - 10)
+              (cond (ltb most (number alt t z L)) (Err DecodeError.ArithmeticOverflow) (Ok (number alt t z L)))))))
+
+-- What a text decodes to.
+abbrev pub decode : Bool → List ℕ → Result ℕ DecodeError
+decode alt t = cond (eqb (length t) 0) (Err DecodeError.EmptyInput) (digits alt t (zeros t) (length t - zeros t))

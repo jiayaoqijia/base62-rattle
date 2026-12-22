@@ -1,0 +1,385 @@
+-- Copyright 2026 The base62-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws for callers, and the steps of the proofs: decoding what was encoded gives the number back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, length, ltb, min, take, true, ℕ,
+    inl, inr, ◌⊎◌, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.base62.specs use
+    check, count, decode, digits, encode, first_bad, gen, horner, most, number, symbol, value, width, zeros
+from Rattle.base62.types use DecodeError
+from native.List use
+    ext_get_or, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take, length-append, length-drop,
+    length-take
+from native.Nat use div-lt_iff_lt-mul, le-div_iff_mul-le, div-add-mod', div-div-eq-div-mul, div-eq_of_lt, div-one, mod-eq_of_lt, mod-lt, pow-le-pow_right, pow-suc, pow-zero
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Powers of 62
+
+pub pow-down : (k : ℕ) → 1 ≤ k → 62 ^ k ≡ 62 ^ (k - 1) * 62
+pow-down k le =
+    let kk : k ≡ suc (k - 1) = omega (le) in
+    ap (λ m. 62 ^ m) kk ∙ pow-suc 62 (k - 1)
+
+pub pow-mono : (i j : ℕ) → i ≤ j → 62 ^ i ≤ 62 ^ j
+pow-mono i j le = pow-le-pow_right {n = 62} omega {i = i} {j = j} le
+
+pub div-next : (n k : ℕ) → n / 62 ^ k / 62 ≡ n / 62 ^ suc k
+div-next n k = div-div-eq-div-mul n (62 ^ k) 62 ∙ ap (λ p. n / p) (sym (pow-suc 62 k))
+
+-- ---- Counting digits
+
+pub width-is : (f n k : ℕ) → 1 ≤ k → k ≤ suc f → n < 62 ^ k → (k ≡ 1) ⊎ (62 ^ (k - 1) ≤ n) → width f n ≡ k
+width-is zero n k lo hi lt big = omega (lo, hi)
+width-is (suc f) n k lo hi lt big =
+    let cases : (n < 62) ⊎ (62 ≤ n) = omega in
+    elim cases [
+      | inl small ↦
+          let one : k ≡ 1 =
+            elim big [
+              | inl q ↦ q
+              | inr q ↦
+                  let cs : (k ≡ 1) ⊎ (2 ≤ k) = omega (lo) in
+                  elim cs [
+                    | inl q2 ↦ q2
+                    | inr q2 ↦ absurd (omega (q, small, pow-mono 1 (k - 1) (omega (q2))))
+                  ]
+            ] in
+          let c : ltb n 62 ≡ true = grind (small) in
+          rw c (sym one)
+      | inr large ↦
+          let e = pow-down k lo in
+          let two : 2 ≤ k =
+            let cs : (k ≡ 1) ⊎ (2 ≤ k) = omega (lo) in
+            elim cs [
+              | inl q ↦
+                  let l1 : n < 62 ^ 1 = subst (λ m. n < 62 ^ m) q lt in
+                  absurd (omega (l1, large))
+              | inr q ↦ q
+            ] in
+          let p = 62 ^ (k - 1) in
+          let below : n / 62 < p = omega (lt, e) in
+          let big2 : (k - 1 ≡ 1) ⊎ (62 ^ (k - 1 - 1) ≤ n / 62) =
+            let cs : (k ≡ 2) ⊎ (3 ≤ k) = omega (two) in
+            elim cs [
+              | inl q ↦ inl (omega (q))
+              | inr q ↦
+                  let e2 = pow-down (k - 1) (omega (q)) in
+                  let at : 62 ^ (k - 1) ≤ n =
+                    elim big [ | inl q3 ↦ absurd (omega (q3, q)) | inr q3 ↦ q3 ] in
+                  inr (omega (at, e2))
+            ] in
+          let r = width-is f (n / 62) (k - 1) (omega (two)) (omega (hi)) below big2 in
+          let c : ltb n 62 ≡ false = grind (large) in
+          rw (c, r) (omega (two))
+    ]
+
+pub count-is : (n k : ℕ) → 1 ≤ k → k ≤ 22 → n < 62 ^ k → (k ≡ 1) ⊎ (62 ^ (k - 1) ≤ n) → count n ≡ k
+count-is n k lo hi lt big = width-is 21 n k lo hi lt big
+
+-- ---- Lists
+
+pub length-gen : (f : ℕ → ℕ) (n : ℕ) → length (gen f n) ≡ n
+length-gen f zero = refl
+length-gen f (suc n) = length-append (gen f n) [ f n ] ∙ omega (length-gen f n)
+
+pub get_or-gen : (f : ℕ → ℕ) (n k : ℕ) → k < n → get_or (gen f n) k 0 ≡ f k
+get_or-gen f zero k lt = absurd (omega (lt))
+get_or-gen f (suc n) k lt =
+    let cases : (k < n) ⊎ (k ≡ n) = omega (lt) in
+    elim cases [
+      | inl q ↦ get_or-append (gen f n) [ f n ] 0 k (rw (length-gen f n) q) ∙ get_or-gen f n k q
+      | inr q ↦
+          let r = get_or-append_right (gen f n) [ f n ] 0 k (rw (length-gen f n, q) (omega)) in
+          let z : k - length (gen f n) ≡ zero = rw (length-gen f n) (omega (q)) in
+          rw (z) at r ∙ ap f (sym q)
+    ]
+
+-- The first `d` bytes of a list, when each is that of `gen f d`.
+pub take-gen : (l : List ℕ) (f : ℕ → ℕ) (d : ℕ) → d ≤ length l → ((j : ℕ) → j < d → get_or l j 0 ≡ f j)
+    → take d l ≡ gen f d
+take-gen l f d le h =
+    let lens : length (take d l) ≡ length (gen f d) = length-take d l ∙ omega (le, length-gen f d) in
+    ext_get_or 0 (take d l) (gen f d) lens
+      (λ j lt.
+        let lt2 : j < d = omega (lt, length-take d l, le) in
+        get_or-take d l j 0 lt2 ∙ h j lt2 ∙ sym (get_or-gen f d j lt2))
+
+-- Two lists of the same length that agree from `d` on.
+pub drop-same : (a b : List ℕ) (d : ℕ) → length a ≡ length b → ((j : ℕ) → d ≤ j → get_or a j 0 ≡ get_or b j 0)
+    → drop d a ≡ drop d b
+drop-same a b d len h =
+    let lens : length (drop d a) ≡ length (drop d b) = length-drop d a ∙ omega (len) ∙ sym (length-drop d b) in
+    ext_get_or 0 (drop d a) (drop d b) lens
+      (λ j lt. get_or-drop d a j 0 ∙ h (d + j) (omega) ∙ sym (get_or-drop d b j 0))
+
+-- ---- Zeros in front
+
+pub zeros-at : (t : List ℕ) (z : ℕ) → z ≤ length t → ((j : ℕ) → j < z → get_or t j 0 ≡ 48)
+    → (z ≡ length t) ⊎ (get_or t z 0 ≡ 48 → ⊥) → zeros t ≡ z
+zeros-at [] z le h e = omega (le)
+zeros-at (c ∷ cs) zero le h e =
+    elim e [
+      | inl q ↦ absurd (omega (q))
+      | inr q ↦
+          let ne : eqb c 48 ≡ false = grind (q) in
+          rw ne refl
+    ]
+zeros-at (c ∷ cs) (suc z) le h e =
+    let c0 : c ≡ 48 = h 0 omega in
+    let r = zeros-at cs z (omega (le)) (λ j lt. h (suc j) (omega (lt)))
+      (elim e [ | inl q ↦ inl (omega (q)) | inr q ↦ inr q ]) in
+    let is : eqb c 48 ≡ true = grind (c0) in
+    rw (is, r) refl
+
+-- ---- The first byte that isn't a digit
+
+pub first-stays : (alt : Bool) (t : List ℕ) (s j m x : ℕ) → first_bad alt t s j ≡ Some x → j ≤ m
+    → first_bad alt t s m ≡ Some x
+first-stays alt t s j zero x e le =
+    let q : j ≡ zero = omega (le) in
+    let e2 : first_bad alt t s zero ≡ Some x = rw q at e in
+    absurd (cc (e2))
+first-stays alt t s j (suc m) x e le =
+    let cases : (j ≡ suc m) ⊎ (j ≤ m) = omega (le) in
+    elim cases [
+      | inl q ↦ subst (λ y. first_bad alt t s y ≡ Some x) q e
+      | inr q ↦ grind (first-stays alt t s j m x e q)
+    ]
+
+pub first-hit : (alt : Bool) (t : List ℕ) (s i : ℕ) → first_bad alt t s i ≡ None
+    → 62 ≤ value alt (get_or t (s + i) 0) → first_bad alt t s (suc i) ≡ Some i
+first-hit alt t s i e big =
+    let c : ltb (value alt (get_or t (s + i) 0)) 62 ≡ false = grind (big) in
+    rw (e, c) refl
+
+pub first-none-next : (alt : Bool) (t : List ℕ) (s i : ℕ) → first_bad alt t s i ≡ None
+    → value alt (get_or t (s + i) 0) < 62 → first_bad alt t s (suc i) ≡ None
+first-none-next alt t s i e small =
+    let c : ltb (value alt (get_or t (s + i) 0)) 62 ≡ true = grind (small) in
+    rw (e, c) refl
+
+pub first-none-back : (alt : Bool) (t : List ℕ) (s n j : ℕ) → first_bad alt t s n ≡ None → j < n
+    → value alt (get_or t (s + j) 0) < 62
+first-none-back alt t s zero j e lt = absurd (omega (lt))
+first-none-back alt t s (suc n) j e lt =
+    go (first_bad alt t s n) refl (λ eo q. first-none-back alt t s n j eo q)
+  where
+    go : (o : Option ℕ) → first_bad alt t s n ≡ o
+      → (first_bad alt t s n ≡ None → j < n → value alt (get_or t (s + j) 0) < 62)
+      → value alt (get_or t (s + j) 0) < 62
+    go (Some y) eo rec =
+      let bad : None ≡ Some y = grind (e, eo) in
+      absurd (cc (bad))
+    go None eo rec =
+      let cases : (j < n) ⊎ (j ≡ n) = omega (lt) in
+      elim cases [
+        | inl q ↦ rec eo q
+        | inr q ↦
+            let here : ltb (value alt (get_or t (s + n) 0)) 62 ≡ true = grind (e, eo) in
+            rw q (grind (here))
+      ]
+
+pub first-none-all : (alt : Bool) (t : List ℕ) (s n : ℕ) → ((j : ℕ) → j < n → value alt (get_or t (s + j) 0) < 62)
+    → first_bad alt t s n ≡ None
+first-none-all alt t s zero h = refl
+first-none-all alt t s (suc n) h =
+    first-none-next alt t s n (first-none-all alt t s n (λ j lt. h j (omega (lt)))) (h n (omega))
+
+-- ---- Numbers
+
+pub horner-below : (B : ℕ) (g : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → g i < B) → horner B g n < B ^ n
+horner-below B g zero h = omega
+horner-below B g (suc n) h =
+    let r = horner-below B g n (λ i lt. h i (omega (lt))) in
+    let gl = h n (omega) in
+    let P = B ^ n in
+    let step : horner B g n * B + g n < P * B =
+      let a : horner B g n * B + g n < horner B g n * B + B = omega (gl) in
+      let b : horner B g n * B + B ≤ P * B = grind (r) in
+      omega (a, b) in
+    rw (pow-suc B n) step
+
+pub number-below : (alt : Bool) (t : List ℕ) (s n : ℕ) → first_bad alt t s n ≡ None → number alt t s n < 62 ^ n
+number-below alt t s n e = horner-below 62 (λ i. value alt (get_or t (s + i) 0)) n (λ i lt. first-none-back alt t s n i e lt)
+
+-- ---- Decoding, step by step
+
+pub decode-at : (alt : Bool) (t : List ℕ) (z L : ℕ) → 0 < length t → zeros t ≡ z → L ≡ length t - z
+    → decode alt t ≡ digits alt t z L
+decode-at alt t z L pos zt eL =
+    let c0 : eqb (length t) 0 ≡ false = grind (pos) in
+    rw (c0, zt) (ap (digits alt t z) (sym eL))
+
+pub digits-first : (alt : Bool) (t : List ℕ) (z L j : ℕ) → 0 < L → L ≤ 22 → first_bad alt t z (min L 10) ≡ Some j
+    → digits alt t z L ≡ Err (DecodeError.InvalidBase62Byte (get_or t (z + j) 0) (z + j))
+digits-first alt t z L j pos le e =
+    let c1 : eqb L 0 ≡ false = grind (pos) in
+    let c2 : ltb 22 L ≡ false = grind (le) in
+    rw (c1, c2, e) refl
+
+pub digits-later : (alt : Bool) (t : List ℕ) (z L : ℕ) → 0 < L → L ≤ 22 → first_bad alt t z (min L 10) ≡ None
+    → (L ≡ 22 → number alt t z 10 ≤ most / 62 ^ 12)
+    → digits alt t z L
+        ≡ check alt t (z + 10) (L - 10)
+            (cond (ltb most (number alt t z L)) (Err DecodeError.ArithmeticOverflow) (Ok (number alt t z L)))
+digits-later alt t z L pos le e hd =
+    let c1 : eqb L 0 ≡ false = grind (pos) in
+    let c2 : ltb 22 L ≡ false = grind (le) in
+    let c3 : (eqb L 22 && ltb (most / 62 ^ 12) (number alt t z 10)) ≡ false =
+      let cs : (L ≡ 22) ⊎ (L < 22) = omega (le) in
+      elim cs [
+        | inl q ↦
+            let h = hd q in
+            let a : eqb L 22 ≡ true = grind (q) in
+            let b : ltb (most / 62 ^ 12) (number alt t z 10) ≡ false = grind (h) in
+            rw (a, b) refl
+        | inr q ↦
+            let a : eqb L 22 ≡ false = grind (q) in
+            rw a refl
+      ] in
+    rw (c1, c2, e, c3) refl
+
+pub check-some : (alt : Bool) (t : List ℕ) (s n j : ℕ) (k : Result ℕ DecodeError) → first_bad alt t s n ≡ Some j
+    → check alt t s n k ≡ Err (DecodeError.InvalidBase62Byte (get_or t (s + j) 0) (s + j))
+check-some alt t s n j k e = rw e refl
+
+pub check-none : (alt : Bool) (t : List ℕ) (s n : ℕ) (k : Result ℕ DecodeError) → first_bad alt t s n ≡ None
+    → check alt t s n k ≡ k
+check-none alt t s n k e = rw e refl
+
+-- ---- The round trip
+
+-- What `count` says of a number below 2 ^ 128: it has that many digits, and no fewer.
+pub width-props : (f n : ℕ) → n < 62 ^ suc f
+    → (1 ≤ width f n) × (width f n ≤ suc f) × (n < 62 ^ width f n) × ((width f n ≡ 1) ⊎ (62 ^ (width f n - 1) ≤ n))
+width-props zero n lt = (omega, omega, lt, inl refl)
+width-props (suc f) n lt =
+    let cases : (n < 62) ⊎ (62 ≤ n) = omega in
+    elim cases [
+      | inl small ↦
+          let c : ltb n 62 ≡ true = grind (small) in
+          let l1 : n < 62 ^ 1 = omega (small) in
+          rw c (omega, omega, l1, inl refl)
+      | inr large ↦
+          let c : ltb n 62 ≡ false = grind (large) in
+          let Q = 62 ^ suc f in
+          let low : n / 62 < Q = omega (rw (pow-suc 62 (suc f)) at lt) in
+          let IH = width-props f (n / 62) low in
+          let w = width f (n / 62) in
+          let W = 62 ^ w in
+          let up : n < 62 ^ suc w = rw (pow-suc 62 w) (omega (IH.2)) in
+          let sw : suc w - 1 ≡ w = omega in
+          let at : 62 ^ w ≤ n =
+            elim IH.3 [
+              | inl q ↦
+                  let p1 : 62 ^ w ≡ 62 = ap (λ m. 62 ^ m) q in
+                  omega (p1, large)
+              | inr q ↦
+                  let p2 = pow-down w IH.0 in
+                  omega (p2, q)
+            ] in
+          rw c (omega (IH.0), omega (IH.1), up, inr (rw sw at))
+    ]
+
+pub count-props : (n : ℕ) → n < 2 ^ 128
+    → (1 ≤ count n) × (count n ≤ 22) × (n < 62 ^ count n) × ((count n ≡ 1) ⊎ (62 ^ (count n - 1) ≤ n))
+count-props n lt = width-props 21 n (omega (lt))
+
+pub value-symbol : (alt : Bool) (d : ℕ) → d < 62 → value alt (symbol alt d) ≡ d
+value-symbol true d lt = grind (lt)
+value-symbol false d lt = grind (lt)
+
+pub symbol-zero : (alt : Bool) (d : ℕ) → d < 62 → symbol alt d ≡ 48 → d ≡ 0
+symbol-zero true d lt e = grind (lt, e)
+symbol-zero false d lt e = grind (lt, e)
+
+pub horner-ext : (B : ℕ) (f g : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → horner B f n ≡ horner B g n
+horner-ext B f g zero h = refl
+horner-ext B f g (suc n) h =
+    rw (horner-ext B f g n (λ i lt. h i (omega (lt))), h n (omega)) refl
+
+-- The first `m` digits of a number of `k` make the number divided by 62 ^ (k - m).
+pub horner-prefix : (n k m : ℕ) → m ≤ k → n < 62 ^ k
+    → horner 62 (λ i. n / 62 ^ (k - 1 - i) % 62) m ≡ n / 62 ^ (k - m)
+horner-prefix n k zero le lt =
+    let e : k - 0 ≡ k = omega in
+    rw e (sym (div-eq_of_lt lt))
+horner-prefix n k (suc m) le lt =
+    let r = horner-prefix n k m (omega (le)) lt in
+    let j = k - 1 - m in
+    let e1 : k - m ≡ suc j = omega (le) in
+    let e2 : k - suc m ≡ j = omega (le) in
+    rw (r, e1, e2, sym (div-next n j)) (div-add-mod' (n / 62 ^ j) 62)
+
+-- Decoding the text of a number below 2 ^ 128 gives it back, in either alphabet.
+pub decode-encode : (alt : Bool) (n : ℕ) → n < 2 ^ 128 → decode alt (encode alt n) ≡ Ok n
+decode-encode alt n lt =
+    let cases : (n ≡ 0) ⊎ (0 < n) = omega in
+    elim cases [
+      | inl z ↦
+          let zero-back : decode alt (encode alt 0) ≡ Ok 0 = refl in
+          subst (λ m. decode alt (encode alt m) ≡ Ok m) (sym z) zero-back
+      | inr pos ↦
+          let P = count-props n lt in
+          let k = count n in
+          let dg : ℕ → ℕ = λ i. n / 62 ^ (k - 1 - i) % 62 in
+          let t = encode alt n in
+          let lt-len : length t ≡ k = length-gen (λ i. symbol alt (dg i)) k in
+          let vat : (i : ℕ) → i < k → value alt (get_or t i 0) ≡ dg i =
+            λ i l.
+              ap (value alt) (get_or-gen (λ i2. symbol alt (dg i2)) k i l)
+                ∙ value-symbol alt (dg i) (mod-lt (n / 62 ^ (k - 1 - i)) {m = 62} omega) in
+          let vat2 : (s j : ℕ) → s + j < k → value alt (get_or t (s + j) 0) < 62 =
+            λ s j l. rw (vat (s + j) l) (mod-lt (n / 62 ^ (k - 1 - (s + j))) {m = 62} omega) in
+          let Pk = 62 ^ (k - 1) in
+          let ppos : 0 < Pk = omega (pow-mono 0 (k - 1) omega) in
+          let top : n / 62 ^ (k - 1) < 62 =
+            let pk = pow-down k P.0 in
+            let m : n < 62 * Pk = omega (pk, P.2) in
+            (div-lt_iff_lt-mul ppos).1 m in
+          let d0 : dg 0 ≡ n / 62 ^ (k - 1) =
+            let e0 : k - 1 - 0 ≡ k - 1 = omega in
+            ap (λ m. n / 62 ^ m % 62) e0 ∙ mod-eq_of_lt top in
+          let one : 1 ≤ n / 62 ^ (k - 1) =
+            elim P.3 [
+              | inl q ↦
+                  let e1 : 62 ^ (k - 1) ≡ 1 = ap (λ m. 62 ^ (m - 1)) q in
+                  rw (e1, div-one) (omega (pos))
+              | inr q ↦
+                  let m : 1 * Pk ≤ n = omega (q) in
+                  (le-div_iff_mul-le ppos).1 m
+            ] in
+          let z0 : zeros t ≡ 0 =
+            zeros-at t 0 (omega) (λ j l. absurd (omega (l)))
+              (inr (λ e.
+                let s0 = get_or-gen (λ i2. symbol alt (dg i2)) k 0 (omega (P.0)) in
+                let d00 = symbol-zero alt (dg 0) (mod-lt (n / 62 ^ (k - 1 - 0)) {m = 62} omega) (sym s0 ∙ e) in
+                absurd (omega (d00, d0, one)))) in
+          let dd = decode-at alt t 0 k (omega (lt-len, P.0)) z0 (omega) in
+          let f1 : first_bad alt t 0 (min k 10) ≡ None =
+            first-none-all alt t 0 (min k 10) (λ j l. vat2 0 j (omega (l))) in
+          let num : (m : ℕ) → m ≤ k → number alt t 0 m ≡ n / 62 ^ (k - m) =
+            λ m le.
+              horner-ext 62 _ _ m
+                (λ i l.
+                  let ix : 0 + i ≡ i = omega in
+                  ap (λ p. value alt (get_or t p 0)) ix ∙ vat i (omega (l, le)))
+                ∙ horner-prefix n k m le P.2 in
+          let hd : k ≡ 22 → number alt t 0 10 ≤ most / 62 ^ 12 =
+            λ e.
+              let n10 = num 10 (omega (e)) in
+              let e12 : k - 10 ≡ 12 = omega (e) in
+              rw (n10, e12) (omega (lt)) in
+          let ee = digits-later alt t 0 k P.0 P.1 f1 hd in
+          let f2 : first_bad alt t (0 + 10) (k - 10) ≡ None =
+            first-none-all alt t (0 + 10) (k - 10) (λ j l. vat2 (0 + 10) j (omega (l))) in
+          let cc2 = check-none alt t (0 + 10) (k - 10) _ f2 in
+          let nk : number alt t 0 k ≡ n =
+            let e0 : k - k ≡ 0 = omega in
+            rw (e0, pow-zero 62, div-one) at (num k (omega)) in
+          let o : ltb most n ≡ false = grind (lt) in
+          dd ∙ ee ∙ cc2 ∙ rw (nk, o) refl
+    ]

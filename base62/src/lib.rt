@@ -1,0 +1,335 @@
+// Copyright 2026 The base62-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Base 62 text of numbers up to 128 bits, with the interface of the Rust crate `base62`: the standard alphabet
+//! (0 to 9, A to Z, a to z) and the alternative one (0 to 9, a to z, A to Z).
+//!
+//! `specs/Lib.antt` says what the text of a number is, and what a text decodes to or which error it gives. The
+//! contracts say that each function here gives exactly that.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use std::fmt;
+
+/// Why a text doesn't decode.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    /// The number doesn't fit into a `u128`.
+    ArithmeticOverflow,
+    /// The text is empty.
+    EmptyInput,
+    /// The byte at the index isn't a digit.
+    InvalidBase62Byte(u8, usize),
+}
+
+/// Why a number can't be written.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum EncodeError {
+    /// The buffer is shorter than the text.
+    BufferTooSmall,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            DecodeError::ArithmeticOverflow => f.write_str("Decoded number cannot fit into a `u128`"),
+            DecodeError::EmptyInput => f.write_str("Encoded input is an empty string"),
+            DecodeError::InvalidBase62Byte(ch, idx) => {
+                write!(f, "Encoded input contains the invalid byte b'{}' at index {}", Escaped(ch), idx)
+            }
+        }
+    }
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EncodeError::BufferTooSmall => f.write_str("Buffer too small to encode the number"),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+impl std::error::Error for EncodeError {}
+
+/// A byte as Rust writes it in a byte literal, as `core::ascii::escape_default` does.
+#[derive(Clone, Copy)]
+struct Escaped(u8);
+
+impl fmt::Display for Escaped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let c = self.0;
+        if c == b'\t' {
+            f.write_str("\\t")
+        } else if c == b'\r' {
+            f.write_str("\\r")
+        } else if c == b'\n' {
+            f.write_str("\\n")
+        } else if c == b'\'' {
+            f.write_str("\\'")
+        } else if c == b'"' {
+            f.write_str("\\\"")
+        } else if c == b'\\' {
+            f.write_str("\\\\")
+        } else if c >= 0x20 && c < 0x7f {
+            write!(f, "{}", c as char)
+        } else {
+            write!(f, "\\x{:02x}", c)
+        }
+    }
+}
+
+/// The largest first ten digits of a number of 22 digits that fits 128 bits: `u128::MAX / 62 ^ 12`.
+const HEAD_MAX: u64 = 105472483207813235;
+
+/// The character of a digit.
+#[inline]
+fn symbol(d: u8, alt: bool) -> u8
+    requires { d < 62 }
+    ensures { result ≡ specs.symbol alt d }
+{
+    if d < 10 {
+        b'0' + d
+    } else if d < 36 {
+        if alt { b'a' + (d - 10) } else { b'A' + (d - 10) }
+    } else if alt {
+        b'A' + (d - 36)
+    } else {
+        b'a' + (d - 36)
+    }
+}
+
+/// The digit of a character, or 255.
+#[inline]
+fn value(c: u8, alt: bool) -> u8
+    ensures { result ≡ specs.value alt c }
+{
+    if c >= b'0' && c <= b'9' {
+        c - b'0'
+    } else if c >= b'A' && c <= b'Z' {
+        if alt { c - b'A' + 36 } else { c - b'A' + 10 }
+    } else if c >= b'a' && c <= b'z' {
+        if alt { c - b'a' + 10 } else { c - b'a' + 36 }
+    } else {
+        255
+    }
+}
+
+/// How many digits the number has: 1 for 0, and at most 22.
+#[inline]
+pub fn digit_count(n: u128) -> usize
+    ensures count { result ≡ specs.count n }
+    ensures most { (1 ≤ result) × (result ≤ 22) }
+{
+    let mut count = 1;
+    let mut power: u128 = 62;
+    while n >= power {
+        count += 1;
+        if count == 22 {
+            break;
+        }
+        power *= 62;
+    }
+    count
+}
+
+/// The number divided by 62, and its last digit, in 64 bits when it fits.
+#[inline]
+fn split(rest: u128) -> (u128, u8)
+    ensures { (result.0 ≡ rest / 62) × (result.1 ≡ rest % 62) }
+{
+    if rest <= 0xffff_ffff_ffff_ffff {
+        let r = rest as u64;
+        ((r / 62) as u128, (r % 62) as u8)
+    } else {
+        (rest / 62, (rest % 62) as u8)
+    }
+}
+
+/// Writes the text of `n` in the first `digits` bytes of `buf`, from the last.
+#[inline]
+fn write(n: u128, digits: usize, alt: bool, buf: &mut [u8])
+    requires { (digits ≡ specs.count n) × (digits ≤ length buf.old) }
+    ensures text { take digits buf.new ≡ specs.encode alt n }
+    ensures rest { drop digits buf.new ≡ drop digits buf.old }
+    ensures same { length buf.new ≡ length buf.old }
+{
+    let mut rest = n;
+    let mut i = digits;
+    while i > 0 {
+        let parts = split(rest);
+        buf[i - 1] = symbol(parts.1, alt);
+        rest = parts.0;
+        i -= 1;
+    }
+}
+
+#[inline]
+fn encode_with(num: u128, alt: bool) -> String
+    ensures { result ≡ specs.encode alt num }
+{
+    let digits = digit_count(num);
+    let mut bytes = [0u8; 22];
+    write(num, digits, alt, &mut bytes);
+    let mut out = Vec::with_capacity(digits);
+    let mut j = 0;
+    while j < digits {
+        out.push(bytes[j]);
+        j += 1;
+    }
+    unsafe { String::from_utf8_unchecked(out) }
+}
+
+#[inline]
+fn encode_bytes_with(num: u128, alt: bool, buf: &mut [u8]) -> Result<usize, EncodeError>
+    ensures value { result ≡ specs.encode_bytes num (length buf.old) }
+    ensures written {
+        elim result [
+          | Ok k ↦ (take k buf.new ≡ specs.encode alt num) × (drop k buf.new ≡ drop k buf.old)
+          | Err _ ↦ buf.new ≡ buf.old
+        ]
+    }
+{
+    let digits = digit_count(num);
+    if buf.len() < digits {
+        return Err(EncodeError::BufferTooSmall);
+    }
+    write(num, digits, alt, buf);
+    Ok(digits)
+}
+
+/// The text of the number in the standard alphabet.
+pub fn encode(num: u128) -> String
+    ensures { result ≡ specs.encode false num }
+{
+    encode_with(num, false)
+}
+
+/// The text of the number in the alternative alphabet.
+pub fn encode_alternative(num: u128) -> String
+    ensures { result ≡ specs.encode true num }
+{
+    encode_with(num, true)
+}
+
+/// Appends the text of the number in the standard alphabet.
+pub fn encode_buf(num: u128, buf: &mut String)
+    ensures { buf.new ≡ buf.old ++ specs.encode false num }
+{
+    let text = encode_with(num, false);
+    buf.push_str(&text);
+}
+
+/// Appends the text of the number in the alternative alphabet.
+pub fn encode_alternative_buf(num: u128, buf: &mut String)
+    ensures { buf.new ≡ buf.old ++ specs.encode true num }
+{
+    let text = encode_with(num, true);
+    buf.push_str(&text);
+}
+
+/// Writes the text of the number in the standard alphabet at the start of the buffer, and returns its length. The
+/// rest of the buffer is left as it was. A buffer of 22 bytes is long enough for every number.
+pub fn encode_bytes(num: u128, buf: &mut [u8]) -> Result<usize, EncodeError>
+    ensures value { result ≡ specs.encode_bytes num (length buf.old) }
+    ensures written {
+        elim result [
+          | Ok k ↦ (take k buf.new ≡ specs.encode false num) × (drop k buf.new ≡ drop k buf.old)
+          | Err _ ↦ buf.new ≡ buf.old
+        ]
+    }
+{
+    encode_bytes_with(num, false, buf)
+}
+
+/// The same in the alternative alphabet.
+pub fn encode_alternative_bytes(num: u128, buf: &mut [u8]) -> Result<usize, EncodeError>
+    ensures value { result ≡ specs.encode_bytes num (length buf.old) }
+    ensures written {
+        elim result [
+          | Ok k ↦ (take k buf.new ≡ specs.encode true num) × (drop k buf.new ≡ drop k buf.old)
+          | Err _ ↦ buf.new ≡ buf.old
+        ]
+    }
+{
+    encode_bytes_with(num, true, buf)
+}
+
+/// The largest number read so far that a digit `d` can follow without passing `u128::MAX`, without a division.
+#[inline]
+fn room(d: u8) -> u128
+    requires { d < 62 }
+    ensures { result ≡ (340282366920938463463374607431768211455 - d) / 62 }
+{
+    if d > 7 {
+        5488425272918362313925396894060777603
+    } else {
+        5488425272918362313925396894060777604
+    }
+}
+
+#[inline]
+fn decode_with(input: &[u8], alt: bool) -> Result<u128, DecodeError>
+    ensures { result ≡ specs.decode alt input.now }
+{
+    let n = input.len();
+    if n == 0 {
+        return Err(DecodeError::EmptyInput);
+    }
+    let mut z = 0;
+    while z < n && input[z] == b'0' {
+        z += 1;
+    }
+    if z == n {
+        return Ok(0);
+    }
+    let len = n - z;
+    if len > 22 {
+        return Err(DecodeError::ArithmeticOverflow);
+    }
+    let first = if len < 10 { len } else { 10 };
+    let mut head: u64 = 0;
+    let mut i = 0;
+    while i < first {
+        let c = input[z + i];
+        let d = value(c, alt);
+        if d >= 62 {
+            return Err(DecodeError::InvalidBase62Byte(c, z + i));
+        }
+        head = head * 62 + d as u64;
+        i += 1;
+    }
+    if len == 22 && head > HEAD_MAX {
+        return Err(DecodeError::ArithmeticOverflow);
+    }
+    let mut acc = head as u128;
+    while i < len {
+        let c = input[z + i];
+        let d = value(c, alt);
+        if d >= 62 {
+            return Err(DecodeError::InvalidBase62Byte(c, z + i));
+        }
+        if acc > room(d) {
+            return Err(DecodeError::ArithmeticOverflow);
+        }
+        acc = acc * 62 + d as u128;
+        i += 1;
+    }
+    Ok(acc)
+}
+
+/// The number of a text in the standard alphabet.
+pub fn decode(input: &[u8]) -> Result<u128, DecodeError>
+    ensures { result ≡ specs.decode false input.now }
+{
+    decode_with(input, false)
+}
+
+/// The number of a text in the alternative alphabet.
+pub fn decode_alternative(input: &[u8]) -> Result<u128, DecodeError>
+    ensures { result ≡ specs.decode true input.now }
+{
+    decode_with(input, true)
+}

@@ -1,0 +1,199 @@
+// Copyright 2026 The base62-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Reads the file named on the command line, which tests/oracle wrote, and compares each answer. The first lines of
+// tests/oracle say how to read it.
+
+#![targets("x86_64-linux")]
+
+use base62::{DecodeError, EncodeError};
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+const LIMIT: u128 = 0x1000_0000_0000_0000_0000_0000_0000_0000;
+
+fn digit(c: u8) -> u8
+    ensures { result < 16 }
+{
+    if c >= b'0' && c <= b'9' {
+        c - b'0'
+    } else if c >= b'a' && c <= b'f' {
+        c - b'a' + 10
+    } else {
+        0
+    }
+}
+
+fn ends(c: u8) -> bool {
+    c == b' ' || c == b'|' || c == b'\n'
+}
+
+// The hexadecimal number at `from`, and where the next field starts.
+fn number(data: &[u8], from: usize) -> (u128, usize) {
+    let mut i = from;
+    let mut value: u128 = 0;
+    while i < data.len() && !ends(data[i]) && value < LIMIT {
+        value = value * 16 + digit(data[i]) as u128;
+        i += 1;
+    }
+    (value, if i < data.len() { i + 1 } else { data.len() })
+}
+
+// The bytes at `from`, two hexadecimal digits each, and where the next field starts.
+fn bytes(data: &[u8], from: usize) -> (Vec<u8>, usize) {
+    let mut out = Vec::new();
+    let mut i = from;
+    if i < data.len() && data[i] == b'-' {
+        return (out, i + 2);
+    }
+    while i < data.len() && i + 1 < data.len() && !ends(data[i]) {
+        out.push(digit(data[i]) * 16 + digit(data[i + 1]));
+        i += 2;
+    }
+    (out, if i < data.len() { i + 1 } else { data.len() })
+}
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    if bytes.is_empty() {
+        out.push(b'-');
+    }
+    for &b in bytes {
+        out.push(HEX[(b / 16) as usize]);
+        out.push(HEX[(b % 16) as usize]);
+    }
+}
+
+fn put_number(out: &mut Vec<u8>, n: u128) {
+    let mut tmp = [0u8; 32];
+    let mut k = 0;
+    let mut r = n;
+    while k < 32 {
+        tmp[k] = HEX[(r % 16) as usize];
+        r /= 16;
+        k += 1;
+        if r == 0 {
+            break;
+        }
+    }
+    while k > 0 {
+        k -= 1;
+        if k < 32 {
+            out.push(tmp[k]);
+        }
+    }
+}
+
+fn decoded(out: &mut Vec<u8>, r: Result<u128, DecodeError>) {
+    match r {
+        Ok(n) => {
+            out.push(b'0');
+            out.push(b' ');
+            put_number(out, n);
+        }
+        Err(DecodeError::ArithmeticOverflow) => out.extend_from_slice(b"1 0"),
+        Err(DecodeError::EmptyInput) => out.extend_from_slice(b"2 0"),
+        Err(DecodeError::InvalidBase62Byte(c, i)) => {
+            out.extend_from_slice(b"3 ");
+            put_number(out, c as u128);
+            out.push(b' ');
+            put_number(out, i as u128);
+        }
+    }
+}
+
+fn answer(data: &[u8], k: u8, from: usize) -> (Vec<u8>, usize) {
+    let mut out = Vec::new();
+    if k == b'd' || k == b'h' || k == b'm' {
+        let (t, next) = bytes(data, from);
+        if k == b'd' {
+            decoded(&mut out, base62::decode(&t));
+        } else if k == b'h' {
+            decoded(&mut out, base62::decode_alternative(&t));
+        } else {
+            match base62::decode(&t) {
+                Ok(_) => out.push(b'-'),
+                Err(e) => put_bytes(&mut out, format!("{}", e).as_bytes()),
+            }
+        }
+        return (out, next);
+    }
+    let (n, next) = number(data, from);
+    if k == b'e' {
+        put_bytes(&mut out, base62::encode(n).as_bytes());
+    } else if k == b'a' {
+        put_bytes(&mut out, base62::encode_alternative(n).as_bytes());
+    } else if k == b'f' {
+        let mut s = String::from("ab");
+        base62::encode_buf(n, &mut s);
+        put_bytes(&mut out, s.as_bytes());
+    } else if k == b'g' {
+        let mut s = String::from("ab");
+        base62::encode_alternative_buf(n, &mut s);
+        put_bytes(&mut out, s.as_bytes());
+    } else {
+        let (room, after) = number(data, next);
+        let mut buf = Vec::new();
+        while (buf.len() as u128) < room {
+            buf.push(0x2a);
+        }
+        let got = if k == b'b' {
+            base62::encode_bytes(n, &mut buf)
+        } else {
+            base62::encode_alternative_bytes(n, &mut buf)
+        };
+        match got {
+            Ok(len) => {
+                out.extend_from_slice(b"0 ");
+                put_number(&mut out, len as u128);
+            }
+            Err(EncodeError::BufferTooSmall) => out.extend_from_slice(b"1 0"),
+        }
+        out.push(b' ');
+        put_bytes(&mut out, &buf);
+        return (out, after);
+    }
+    (out, next)
+}
+
+#[unconfined]
+fn main() {
+    let mut passed: u64 = 0;
+    let mut failed: u64 = 0;
+    let path = match std::env::args().nth(1) {
+        Some(path) => path,
+        None => {
+            println!("name the file that tests/oracle wrote");
+            std::process::exit(2);
+        }
+    };
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(_) => {
+            println!("cannot read {}", path);
+            std::process::exit(2);
+        }
+    };
+    let mut from = 0;
+    while from < data.len() {
+        let k = data[from];
+        let (got, begin) = answer(&data, k, from + 2);
+        let mut end = begin;
+        while end < data.len() && data[end] != b'\n' {
+            end += 1;
+        }
+        if begin <= end && end <= data.len() && got.as_slice() == &data[begin..end] {
+            if passed < 1 << 60 {
+                passed += 1;
+            }
+        } else if failed < 1 << 60 {
+            failed += 1;
+            if failed < 20 {
+                println!("wrong: the case at byte {}", from);
+            }
+        }
+        from = if end < data.len() { end + 1 } else { data.len() };
+    }
+    println!("vector_test: {} passed, {} failed", passed, failed);
+    if failed != 0 || passed < 2 {
+        std::process::exit(1);
+    }
+}

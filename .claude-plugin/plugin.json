@@ -1,0 +1,12 @@
+{
+  "name": "base62-rattle",
+  "version": "0.1.0",
+  "description": "Use base62-rattle, proved base 62 for Rattle, with the interface of the Rust crate base62: encode, encode_buf, encode_bytes and decode of a u128 in the standard and the alternative alphabets, the exact text, the exact number, and exactly which texts are refused, with which error.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/base62-rattle",
+  "repository": "https://github.com/jiayaoqijia/base62-rattle"
+}

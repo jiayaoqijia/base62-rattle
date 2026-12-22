@@ -1,0 +1,51 @@
+-- Copyright 2026 The base62-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The text is ASCII, and so UTF-8.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], length, ℕ, inl, inr, ◌⊎◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.base62.specs use count, encode, gen, symbol
+from native.List use get_or, get_or-append, get_or-append_right, get_elem?, get_elem?-eq-get_or
+from native.Nat use mod-lt
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- ASCII
+
+abbrev pub Below : List ℕ → Type 0
+Below l = (i : ℕ) → get_or l i 0 < 128
+
+pub below-append : (xs ys : List ℕ) → Below xs → Below ys → Below (xs ++ ys)
+below-append xs ys bx byes i =
+    let fits : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim fits [
+      | inl small ↦ subst (λ x. x < 128) (sym (get_or-append xs ys 0 i small)) (bx i)
+      | inr large ↦ subst (λ x. x < 128) (sym (get_or-append_right xs ys 0 i large)) (byes (i - length xs))
+    ]
+
+pub below-one : (x : ℕ) → x < 128 → Below [ x ]
+below-one x lt i = grind (lt)
+
+pub below-gen : (f : ℕ → ℕ) (n : ℕ) → ((j : ℕ) → f j < 128) → Below (gen f n)
+below-gen f zero h = λ i. omega
+below-gen f (suc n) h = below-append (gen f n) [ f n ] (below-gen f n h) (below-one (f n) (h n))
+
+pub below-utf8 : (text : List ℕ) → Below text → IsUtf8 text
+below-utf8 text below =
+    utf8_of_ascii text (λ i byte lt at.
+      let g : get_elem? text i ≡ some (get_or text i 0) = get_elem?-eq-get_or text 0 lt in
+      let same : get_or text i 0 ≡ byte = cc (g, at) in
+      subst (λ x. x < 128) same (below i))
+
+pub symbol-below : (alt : Bool) (d : ℕ) → d < 62 → symbol alt d < 128
+symbol-below alt d lt = grind (lt)
+
+pub encode-utf8 : (alt : Bool) (n : ℕ) → IsUtf8 (encode alt n)
+encode-utf8 alt n =
+    below-utf8 _ (below-gen _ (count n)
+      (λ j. symbol-below alt (n / 62 ^ (count n - 1 - j) % 62) (mod-lt (n / 62 ^ (count n - 1 - j)) {m = 62} omega)))
+
